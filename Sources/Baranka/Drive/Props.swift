@@ -7,10 +7,12 @@ enum Props {
         root.name = "props"
         var rng = SeededRNG(seed: 42)
         let half = Terrain.playHalf - 10
+        // Деревня слева-впереди от старта: дома, сарай, цистерны, водокачка, вышка — мишени.
+        let village = SIMD2<Float>(-100, -60)
 
         func free(_ x: Float, _ z: Float) -> Bool {
             sqrt(x * x + z * z) > 30 && Terrain.trackFactor(x, z) < 0.05 && Terrain.mudFactor(x, z) < 0.01
-                && Terrain.parkFactor(x, z) < 0.01
+                && Terrain.parkFactor(x, z) < 0.01 && simd_distance(SIMD2(x, z), village) > 34
         }
 
         // Деревья.
@@ -28,6 +30,17 @@ enum Props {
             guard free(x, z) else { continue }
             root.addChildNode(rock(at: x, z, size: Float.random(in: 0.6...1.8, using: &rng)))
             placed += 1
+        }
+        do {
+            var vr = SeededRNG(seed: 7)
+            let v = village
+            root.addChildNode(Targets.house(at: v.x, v.y, yaw: 0, small: false, rng: &vr))
+            root.addChildNode(Targets.house(at: v.x + 14, v.y + 2, yaw: 0.3, small: false, rng: &vr))
+            root.addChildNode(Targets.house(at: v.x - 13, v.y - 4, yaw: -0.2, small: true, rng: &vr))
+            root.addChildNode(Targets.fuelDepot(at: v.x + 4, v.y - 16, rng: &vr))
+            root.addChildNode(Targets.fuelDepot(at: v.x - 6, v.y - 18, rng: &vr))
+            root.addChildNode(Targets.waterTower(at: v.x + 18, v.y - 16))
+            root.addChildNode(Targets.radioTower(at: v.x - 22, v.y + 14))
         }
         // Стенка из ящиков прямо по курсу от старта — в неё можно врезаться сразу.
         for row in 0..<3 {
@@ -139,6 +152,18 @@ enum Props {
         if Float.random(in: 0...1, using: &rng) < 0.4 {
             let (x, z) = rand()
             root.addChildNode(heap(at: x, z, rng: &rng))
+        }
+        // Строения: хутор, водокачка или радиовышка — их можно расстрелять и взорвать.
+        let roll = Float.random(in: 0...1, using: &rng)
+        if roll < 0.45 {
+            let (x, z) = rand()
+            root.addChildNode(Targets.farm(at: x, z, rng: &rng))
+        } else if roll < 0.65 {
+            let (x, z) = rand()
+            root.addChildNode(Targets.radioTower(at: x, z))
+        } else if roll < 0.8 {
+            let (x, z) = rand()
+            root.addChildNode(Targets.waterTower(at: x, z))
         }
         // Трамплин с пирамидой по направлению прыжка.
         if Float.random(in: 0...1, using: &rng) < 0.3 {

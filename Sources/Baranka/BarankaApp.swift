@@ -59,6 +59,12 @@ enum SelfTest {
                 default: return (0.7, 0, -0.6)         // руль влево
                 }
             }, log: { print($0); fflush(stdout) })
+            // BARANKA_SNAP=путь@секунды[,путь@секунды…] — снимки сцены.
+            for item in (ProcessInfo.processInfo.environment["BARANKA_SNAP"] ?? "").split(separator: ",") {
+                let parts = item.split(separator: "@")
+                guard parts.count == 2, let t = Double(parts[1]) else { continue }
+                DispatchQueue.main.asyncAfter(deadline: .now() + t) { drive.snapshotForTest(to: String(parts[0])) }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + (straight || far ? 32 : 16)) { exit(0) }
         }
     }

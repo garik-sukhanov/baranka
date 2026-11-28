@@ -11,6 +11,10 @@ final class Armory {
     var onFellTree: ((SCNNode, SIMD3<Float>, Float) -> Void)?
     /// Взрыв: место и сила — игра толкает машину, если та рядом.
     var onBlast: ((SIMD3<Float>, Float) -> Void)?
+    /// Взрыв для целей (боты, строения): место и сила.
+    var onExplode: ((SIMD3<Float>, Float) -> Void)?
+    /// Пуля попала в узел: цели забирают попадание себе (вернули true) — дальше не обрабатываем.
+    var onBulletHit: ((SCNNode, SIMD3<Float>, SIMD3<Float>) -> Bool)?
     var log: ((String) -> Void)?
 
     private struct Rocket {
@@ -86,12 +90,12 @@ final class Armory {
                 .searchMode: SCNPhysicsWorld.TestSearchMode.closest,
             ])
             if let h = hits.first {
-                explode(at: SIMD3(Float(h.worldCoordinates.x), Float(h.worldCoordinates.y), Float(h.worldCoordinates.z)), dir: simd_normalize(r.vel))
+                detonate(at: SIMD3(Float(h.worldCoordinates.x), Float(h.worldCoordinates.y), Float(h.worldCoordinates.z)) - simd_normalize(r.vel) * 0.3)
                 r.node.removeFromParentNode()
                 continue
             }
             if r.life > 6 {
-                explode(at: b, dir: simd_normalize(r.vel))
+                detonate(at: b)
                 r.node.removeFromParentNode()
                 continue
             }
@@ -102,17 +106,20 @@ final class Armory {
         rockets = alive
     }
 
-    private func explode(at c: SIMD3<Float>, dir: SIMD3<Float>) {
+    /// Взрыв: ракета, взорванная машина или цистерна (strength > 1 — сильнее и шире).
+    func detonate(at c: SIMD3<Float>, strength: Float = 1) {
         explosions += 1
         let fx = Self.makeExplosion()
         fx.simdPosition = c
+        fx.scale = SCNVector3(CGFloat(strength), CGFloat(strength), CGFloat(strength))
         scene.rootNode.addChildNode(fx)
         fx.runAction(.sequence([.wait(duration: 3), .removeFromParentNode()]))
-        audio.boom(1)
-        log?(String(format: "ВЗРЫВ (%.0f, %.0f, %.0f)", c.x, c.y, c.z))
+        audio.boom(Double(min(1, strength)))
+        log?(String(format: "ВЗРЫВ (%.0f, %.0f, %.0f) сила %.1f", c.x, c.y, c.z, strength))
+        onExplode?(c, strength)
 
         // Взрывная волна: подвижное разлетается, ёлки рядом падают.
-        let radius: Float = 9
+        let radius: Float = 9 * strength
         let nodes = scene.rootNode.childNodes { n, _ in
             guard let b = n.physicsBody, b.categoryBitMask == PhysicsMask.obstacle else { return false }
             return simd_distance(n.presentation.simdWorldPosition, c) < radius + 3
@@ -128,11 +135,11 @@ final class Armory {
                 let impulse = simd_normalize(away + SIMD3(0, 0.8, 0)) * Float(b.mass) * 16 * k
                 b.applyForce(SCNVector3(impulse), asImpulse: true)
                 b.applyTorque(SCNVector4(1, 0.3, 0.2, CGFloat(Float(b.mass) * 2 * k)), asImpulse: true)
-            } else if n.name == "дерево", d < 7 {
+            } else if n.name == "дерево", d < 7 * strength {
                 onFellTree?(n, simd_normalize(SIMD3(away.x, 0, away.z) + SIMD3(0.001, 0, 0)), 14)
             }
         }
-        onBlast?(c, 1)
+        onBlast?(c, strength)
     }
 
     // MARK: - Пулемёт
@@ -154,7 +161,9 @@ final class Armory {
         if let h = hits.first {
             hitPoint = SIMD3(Float(h.worldCoordinates.x), Float(h.worldCoordinates.y), Float(h.worldCoordinates.z))
             let n = h.node
-            if let b = n.physicsBody, b.type == .dynamic {
+            if onBulletHit?(n, hitPoint, dir) == true {
+                // попадание забрали цели
+            } else if let b = n.physicsBody, b.type == .dynamic {
                 b.applyForce(SCNVector3(dir * Float(b.mass) * 1.6), at: h.localCoordinates, asImpulse: true)
             } else if n.name == "дерево" {
                 let id = ObjectIdentifier(n)
@@ -259,7 +268,7 @@ final class Armory {
         return n
     }
 
-    private static func makeExplosion() -> SCNNode {
+    static func makeExplosion() -> SCNNode {
         let n = SCNNode()
         let fire = SCNParticleSystem()
         fire.particleImage = softDot

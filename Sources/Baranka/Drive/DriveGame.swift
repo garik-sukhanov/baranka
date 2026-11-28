@@ -25,6 +25,7 @@ struct DriveHUD: Equatable {
     var pitch: Double = 0      // градусы, + — нос вверх
     var altitude: Double = 0   // метры над землёй
     var climb: Double = 0      // вертикальная скорость, м/с
+    var kills = 0              // сколько уничтожено ботов и строений
 }
 
 /// Полигон: сцена, физика джипа, камера и модель отдачи руля.
@@ -114,7 +115,17 @@ final class DriveGame: NSObject, ObservableObject, SCNSceneRendererDelegate, SCN
         a.log = log
         a.onFellTree = { [weak self] tree, dir, speed in self?.treesToFell.append((tree, dir, speed, false)) }
         a.onBlast = { [weak self] c, k in self?.blast(at: c, strength: k) }
+        a.onExplode = { [weak self] c, k in self?.targets.blast(at: c, strength: k) }
+        a.onBulletHit = { [weak self] n, p, d in self?.targets.bullet(n, at: p, dir: d) ?? false }
         return a
+    }()
+    /// Боты и строения.
+    private lazy var targets: Targets = {
+        let t = Targets(scene: scene)
+        t.log = { [weak self] in self?.log?($0) }
+        t.onSecondary = { [weak self] c, k in self?.armory.detonate(at: c, strength: k) }
+        if let n = ProcessInfo.processInfo.environment["BARANKA_BOTS"], let v = Int(n) { t.botTarget = v }
+        return t
     }()
     private var wingOpen: Double = 0
     private var turboPower: Double = 0
@@ -231,6 +242,7 @@ final class DriveGame: NSObject, ObservableObject, SCNSceneRendererDelegate, SCN
             propsNode.addChildNode(Props.tree(at: Float(startPoint.x), Float(startPoint.z) - 40, scale: 1.2))
         }
         scene.rootNode.addChildNode(car.chassis)
+        scene.rootNode.addChildNode(targets.root)
 
         scene.physicsWorld.timeStep = 1.0 / 120
         scene.physicsWorld.gravity = SCNVector3(0, -9.81, 0)
@@ -403,6 +415,7 @@ final class DriveGame: NSObject, ObservableObject, SCNSceneRendererDelegate, SCN
         let here = car.chassis.presentation.simdWorldPosition
         world.update(around: here.x, here.z)
         fellTrees()
+        if !paused { targets.update(dt: dt, player: here) }
         let hatNow = connected ? state.hat : 8
         defer { prevHat = hatNow }
         if paused {
@@ -471,7 +484,7 @@ final class DriveGame: NSObject, ObservableObject, SCNSceneRendererDelegate, SCN
                              roll: Double(-asin(max(-1, min(1, pp.simdWorldRight.y)))) * 180 / .pi,
                              pitch: Double(asin(max(-1, min(1, pp.simdWorldFront.y)))) * 180 / .pi,
                              altitude: Double(max(0, pp.simdWorldPosition.y - Terrain.height(pp.simdWorldPosition.x, pp.simdWorldPosition.z) - (rideHeight ?? 0.8))),
-                             climb: Double(frameVel.y))
+                             climb: Double(frameVel.y), kills: targets.kills)
             DispatchQueue.main.async { if self.hud != h { self.hud = h } }
             if let log {
                 let p = car.chassis.presentation.position
@@ -757,6 +770,7 @@ final class DriveGame: NSObject, ObservableObject, SCNSceneRendererDelegate, SCN
         rideHeight = nil; flippedSince = 0; stuckSince = 0; sunkSince = 0
         appliedMods = nil; wingOpen = 0; turboPower = 0; wingsDeployed = false; turboArmed = false
         armory.reset()
+        targets.reset()
         launchBudget = 1.2; spinAngle = [0, 0, 0, 0]; prevSteer = 0; prevVy = 0
         chaseCamera.position = SCNVector3(startPoint.x, startPoint.y + 4, startPoint.z + 12)
         let cam = currentCamera
@@ -1077,6 +1091,11 @@ final class DriveGame: NSObject, ObservableObject, SCNSceneRendererDelegate, SCN
         let threshold = terrain ? 3.5 : 1.2
         if ProcessInfo.processInfo.environment["BARANKA_CONTACTS"] != nil {
             log?(String(format: "контакт с %@: сближение %.1f м/с", other.name ?? "?", closing))
+        }
+        // Бот: таран на скорости разносит его.
+        if other.name == Targets.botName {
+            let flat = SIMD3<Float>(frameVel.x, 0, frameVel.z)
+            targets.ram(other, closing: Double(simd_length(flat)), dir: simd_length(flat) > 0.1 ? simd_normalize(flat) : SIMD3(0, 0, -1))
         }
         // Ёлки: сильный удар валит дерево — оно становится подвижным и падает в сторону движения машины.
         if other.name == "дерево", body?.type == .static {

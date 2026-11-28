@@ -47,6 +47,13 @@ final class DriveLauncher: ObservableObject {
 
     func toggleMenuForTest() { game?.toggleMenu() }
 
+    /// Для проверки: снимок 3D-сцены в PNG.
+    func snapshotForTest(to path: String) {
+        guard let img = game?.view?.snapshot(), let tiff = img.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: URL(fileURLWithPath: path))
+    }
+
     private func didClose() {
         game?.stop()
         game = nil
@@ -129,6 +136,14 @@ struct HUDView: View {
                 HintList(keyboard: h.usingKeyboard, camera: h.camera, turbo: game.modTurbo, wings: game.modWings, weapons: game.modWeapons,
                          version: game.bindingsVersion)
                 Spacer()
+                if h.kills > 0 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "flame.fill").font(.system(size: 16, weight: .bold)).foregroundStyle(Retro.orange)
+                        Text("СБИТО \(h.kills)").font(Retro.font(24))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(Slant(skew: 10).fill(Color.black.opacity(0.45)))
+                }
                 if h.lastHit > 0.05 {
                     Text("БАМ!")
                         .font(Retro.font(46))
