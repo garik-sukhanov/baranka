@@ -118,6 +118,24 @@ case "read":
     print("\nСырых отчётов от руля: \(reports)")
     print("Элемент | min | max | изменений")
     for k in order { let s = stats[k]!; print("\(k) | \(s.min) | \(s.max) | \(s.changes)") }
+case "probe":
+    // В какую сторону уходит руль от положительной силы.
+    let xs = (IOHIDDeviceCopyMatchingElements(dev, [kIOHIDElementUsagePageKey: 1, kIOHIDElementUsageKey: 0x30] as CFDictionary,
+                                              IOOptionBits(kIOHIDOptionsTypeNone)) as? [IOHIDElement]) ?? []
+    guard let x = xs.first else { print("Нет оси X"); exit(1) }
+    func readX() -> Int {
+        var v = Unmanaged.passUnretained(IOHIDValueCreateWithIntegerValue(kCFAllocatorDefault, x, 0, 0))
+        _ = IOHIDDeviceGetValue(dev, x, &v)
+        return IOHIDValueGetIntegerValue(v.takeUnretainedValue())
+    }
+    send([0xf5, 0, 0, 0, 0, 0, 0])
+    CFRunLoopRunInMode(.defaultMode, 0.2, false)
+    let before = readX()
+    send(DFGT_force(0.4))
+    CFRunLoopRunInMode(.defaultMode, 0.4, false)
+    let after = readX()
+    send([0x13, 0, 0, 0, 0, 0, 0])
+    print("X до: \(before), после: \(after), сдвиг: \(after - before) → сила + тянет \(after > before ? "ВПРАВО" : after < before ? "ВЛЕВО" : "непонятно")")
 case "log":
     // Печатает каждое нажатие по порядку: кнопки, крестовину и педали (при выжиме больше чем наполовину).
     var count = 0
@@ -153,4 +171,8 @@ case "log":
     print("Готово, нажатий: \(count)")
 default:
     print("Неизвестная команда \(cmd)")
+}
+
+func DFGT_force(_ level: Double) -> [UInt8] {
+    [0x11, 0x08, UInt8(max(0, min(255, Int(128 + level * 127)))), 0x80, 0, 0, 0]
 }

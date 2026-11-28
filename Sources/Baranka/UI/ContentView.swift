@@ -22,6 +22,7 @@ struct ContentView: View {
 
 struct StatusBar: View {
     @EnvironmentObject var wheel: WheelController
+    @EnvironmentObject var drive: DriveLauncher
 
     var body: some View {
         HStack(spacing: 10) {
@@ -38,6 +39,13 @@ struct StatusBar: View {
             if wheel.connection == .compat && !wheel.autoNative {
                 Button("Включить полный режим") { wheel.switchToNative() }
             }
+            Button {
+                drive.open(wheel: wheel)
+            } label: {
+                Label("Покататься", systemImage: "car.side.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(drive.isOpen)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
     }
@@ -274,6 +282,7 @@ struct SettingsPanel: View {
             Section("Отдача") {
                 LabeledSlider(title: "Центрирование", value: $wheel.autocenter)
                 LabeledSlider(title: "Сила отдачи", value: $wheel.forceGain)
+                Toggle("Инвертировать отдачу", isOn: $wheel.forceInverted)
                 HStack {
                     Button { wheel.testForce(direction: -1) } label: { Image(systemName: "arrow.left") }
                     Button("Покачать") { wheel.testForce(direction: 0) }

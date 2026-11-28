@@ -47,8 +47,9 @@ enum DFGT {
     }
 
     /// Постоянная сила в слоте 1. −1 — тянуть влево изо всех сил, +1 — вправо, 0 — снять силу.
+    /// У руля наоборот: байт больше 0x80 тянет влево (проверено вживую 2026-11-28), поэтому знак меняется.
     static func constantForce(_ level: Double) -> [UInt8] {
-        let x = Int((128 + min(1, max(-1, level)) * 127).rounded())
+        let x = Int((128 - min(1, max(-1, level)) * 127).rounded())
         if x == 128 { return stopForce }
         return [0x11, 0x08, UInt8(x), 0x80, 0x00, 0x00, 0x00]
     }

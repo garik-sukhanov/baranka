@@ -24,6 +24,16 @@ final class WheelController: ObservableObject {
     @Published var autocenter: Double { didSet { save(); if connection == .native { applyAutocenter() } } }
     @Published var forceGain: Double { didSet { save() } }
     @Published var autoNative: Bool { didSet { save(); if autoNative, connection == .compat { switchToNative() } } }
+    /// Если руль тянет не в ту сторону — поменять знак всех сил.
+    @Published var forceInverted: Bool { didSet { save() } }
+
+    /// Снимок состояния для игры (читается из потока рендера).
+    let input = InputBox()
+    /// Последняя сила, отправленная игрой, −1…1 (для индикатора).
+    @Published private(set) var gameForce: Double = 0
+    private(set) var gameActive = false
+    private var lastGameSend = Date.distantPast
+    private var lastGameLevel: Double = 0
 
     private var manager: IOHIDManager?
     private var device: IOHIDDevice?
@@ -34,11 +44,12 @@ final class WheelController: ObservableObject {
     private let defaults = UserDefaults.standard
 
     init() {
-        defaults.register(defaults: ["range": 900, "autocenter": 0.3, "forceGain": 0.8, "autoNative": true])
+        defaults.register(defaults: ["range": 900, "autocenter": 0.3, "forceGain": 0.8, "autoNative": true, "forceInverted": false])
         range = DFGT.clampRange(defaults.integer(forKey: "range"))
         autocenter = defaults.double(forKey: "autocenter")
         forceGain = defaults.double(forKey: "forceGain")
         autoNative = defaults.bool(forKey: "autoNative")
+        forceInverted = defaults.bool(forKey: "forceInverted")
         startHID()
         // Значения приходят ~125 раз в секунду; в интерфейс отдаём не чаще 60.
         publishTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
@@ -58,6 +69,7 @@ final class WheelController: ObservableObject {
         defaults.set(autocenter, forKey: "autocenter")
         defaults.set(forceGain, forKey: "forceGain")
         defaults.set(autoNative, forKey: "autoNative")
+        defaults.set(forceInverted, forKey: "forceInverted")
     }
 
     // MARK: - HID
@@ -85,7 +97,9 @@ final class WheelController: ObservableObject {
             let v = IOHIDValueGetIntegerValue(value)
             let max = IOHIDElementGetLogicalMax(el)
             MainActor.assumeIsolated {
-                _ = me.pending.apply(page: page, usage: usage, value: v, logicalMax: max)
+                if me.pending.apply(page: page, usage: usage, value: v, logicalMax: max) {
+                    me.input.update(me.pending)
+                }
             }
         }, ctx)
         IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
@@ -100,12 +114,14 @@ final class WheelController: ObservableObject {
         let pid = (IOHIDDeviceGetProperty(dev, kIOHIDProductIDKey as CFString) as? Int) ?? 0
         productName = (IOHIDDeviceGetProperty(dev, kIOHIDProductKey as CFString) as? String) ?? "Руль Logitech"
         pending = WheelState()
+        input.update(pending)
         lastError = nil
         switch pid {
         case DFGT.nativePID:
             connection = .native
+            input.setConnected(true)
             applyRange()
-            applyAutocenter()
+            if gameActive { DFGT.autocenter(0).forEach { send($0) } } else { applyAutocenter() }
         case DFGT.compatPID:
             connection = .compat
             pending.steeringMax = 1023
@@ -118,6 +134,7 @@ final class WheelController: ObservableObject {
     private func detached(_ dev: IOHIDDevice) {
         guard dev == device else { return }
         device = nil
+        input.setConnected(false)
         stopForceTest()
         if connection != .switching { connection = .disconnected }
     }
@@ -125,6 +142,8 @@ final class WheelController: ObservableObject {
     @discardableResult
     private func send(_ bytes: [UInt8]) -> Bool {
         guard let device else { return false }
+        // Для проверок второй копией приложения: только читать руль, ничего ему не отправлять.
+        if ProcessInfo.processInfo.environment["BARANKA_NOFFB"] != nil { return true }
         var b = bytes
         let r = IOHIDDeviceSetReport(device, kIOHIDReportTypeOutput, 0, &b, b.count)
         if r != kIOReturnSuccess {
@@ -157,7 +176,7 @@ final class WheelController: ObservableObject {
 
     private func applyRange() { send(DFGT.range(range)) }
 
-    private func applyAutocenter() { DFGT.autocenter(autocenter).forEach { send($0) } }
+    private func applyAutocenter() { if gameActive { return }; DFGT.autocenter(autocenter).forEach { send($0) } }
 
     /// Проверка отдачи: тянуть в сторону, затем снять силу. direction: −1 влево, +1 вправо, 0 — влево-вправо.
     func testForce(direction: Double) {
@@ -170,11 +189,43 @@ final class WheelController: ObservableObject {
         forceTask = Task { [weak self] in
             for (dir, ms) in steps {
                 guard let self, !Task.isCancelled else { break }
-                self.send(DFGT.constantForce(dir * 0.6 * self.forceGain))
+                self.send(DFGT.constantForce(dir * 0.6 * self.forceGain * (self.forceInverted ? -1 : 1)))
                 try? await Task.sleep(nanoseconds: ms * 1_000_000)
             }
             self?.stopForceTest()
         }
+    }
+
+    // MARK: - Отдача из игры
+
+    /// Игра берёт отдачу на себя: аппаратное центрирование выключается, силу задаёт игра.
+    func beginGame() {
+        gameActive = true
+        stopForceTest()
+        if connection == .native { DFGT.autocenter(0).forEach { send($0) } }
+    }
+
+    /// Сила от игры: −1 тянет влево, +1 вправо. Вызывать каждый кадр — лишнее отсеивается.
+    func setGameForce(_ level: Double) {
+        guard gameActive else { return }
+        var v = min(1, max(-1, level * forceGain))
+        if forceInverted { v = -v }
+        gameForce = v
+        guard connection == .native else { return }
+        let now = Date()
+        if abs(v - lastGameLevel) < 1.0 / 127 && now.timeIntervalSince(lastGameSend) < 0.25 { return }
+        lastGameLevel = v
+        lastGameSend = now
+        send(abs(v) < 1.0 / 127 ? DFGT.stopForce : DFGT.constantForce(v))
+    }
+
+    func endGame() {
+        guard gameActive else { return }
+        gameActive = false
+        gameForce = 0
+        lastGameLevel = 0
+        send(DFGT.stopForce)
+        if connection == .native { applyAutocenter() }
     }
 
     func stopForceTest() {

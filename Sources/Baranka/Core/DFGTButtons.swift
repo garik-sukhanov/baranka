@@ -45,10 +45,12 @@ enum DFGTButtons {
             WheelButton(number: 9, label: "Select"),
             WheelButton(number: 10, label: "Start"),
             WheelButton(number: 21, label: "PS"),
+            WheelButton(number: 20, label: "GT"),
         ]),
     ]
 
-    /// Номера, которых нет на схеме (кнопка 20 при опросе не нажималась).
+    /// Номера, которых нет на схеме. Кнопка 20 — центральная «GT» (гудок): при опросе её не нажимали,
+    /// это единственный оставшийся номер у DFGT; подтвердить нажатием.
     static var unnamed: [Int] {
         let known = Set(groups.flatMap { $0.buttons.map(\.number) })
         return (1...WheelState.buttonCount).filter { !known.contains($0) }

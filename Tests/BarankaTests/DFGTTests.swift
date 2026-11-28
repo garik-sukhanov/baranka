@@ -25,8 +25,9 @@ final class DFGTTests: XCTestCase {
 
     func testConstantForce() {
         XCTAssertEqual(DFGT.constantForce(0), DFGT.stopForce)
-        XCTAssertEqual(DFGT.constantForce(-1), [0x11, 0x08, 0x01, 0x80, 0, 0, 0])
-        XCTAssertEqual(DFGT.constantForce(1), [0x11, 0x08, 0xff, 0x80, 0, 0, 0])
+        // Байт больше 0x80 тянет руль влево.
+        XCTAssertEqual(DFGT.constantForce(-1), [0x11, 0x08, 0xff, 0x80, 0, 0, 0])
+        XCTAssertEqual(DFGT.constantForce(1), [0x11, 0x08, 0x01, 0x80, 0, 0, 0])
         XCTAssertEqual(DFGT.constantForce(3), DFGT.constantForce(1))
     }
 
@@ -41,13 +42,13 @@ final class DFGTButtonsTests: XCTestCase {
         let numbers = DFGTButtons.groups.flatMap { $0.buttons.map(\.number) }
         XCTAssertEqual(numbers.count, Set(numbers).count)
         XCTAssertTrue(numbers.allSatisfy { (1...WheelState.buttonCount).contains($0) })
-        XCTAssertEqual(DFGTButtons.unnamed, [20])
+        XCTAssertEqual(DFGTButtons.unnamed, [])
     }
 
     func testLabels() {
         XCTAssertEqual(DFGTButtons.label(for: 1), "✕")
         XCTAssertEqual(DFGTButtons.label(for: 21), "PS")
-        XCTAssertEqual(DFGTButtons.label(for: 20), "Кнопка 20")
+        XCTAssertEqual(DFGTButtons.label(for: 20), "GT")
     }
 }
 
@@ -87,5 +88,35 @@ final class WheelStateTests: XCTestCase {
         var s = WheelState()
         XCTAssertFalse(s.apply(page: 0xff00, usage: 1, value: 42))
         XCTAssertFalse(s.apply(page: 9, usage: 99, value: 1))
+    }
+}
+
+final class BindingsTests: XCTestCase {
+    func testWeaponPaddlesAreTriggersWhenArmed() {
+        let b = Bindings.shared
+        b.resetToDefaults()
+        XCTAssertEqual(b.actions(for: [5], armed: false, gliding: false), [.gearForward])
+        XCTAssertEqual(b.actions(for: [5], armed: true, gliding: false), [.rocket])
+        XCTAssertEqual(b.actions(for: [12], armed: true, gliding: false), [.gun])
+        XCTAssertEqual(b.actions(for: [11], armed: false, gliding: false), [])
+    }
+
+    func testShifterIsElevatorWhenGliding() {
+        let b = Bindings.shared
+        b.resetToDefaults()
+        XCTAssertEqual(b.actions(for: [13], armed: false, gliding: false), [.gearReverse])
+        XCTAssertEqual(b.actions(for: [13], armed: false, gliding: true), [.pitchUp])
+        XCTAssertEqual(b.actions(for: [14], armed: true, gliding: true), [.pitchDown])
+    }
+
+    func testToggleAddsAndRemoves() {
+        let b = Bindings.shared
+        b.resetToDefaults()
+        b.toggle(.horn, button: 7)
+        XCTAssertEqual(b.buttons(.horn), [20, 7])
+        b.toggle(.horn, button: 20)
+        XCTAssertEqual(b.buttons(.horn), [7])
+        b.resetToDefaults()
+        XCTAssertEqual(b.buttons(.horn), [20])
     }
 }
