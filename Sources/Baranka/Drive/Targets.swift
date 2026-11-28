@@ -13,8 +13,14 @@ final class Targets {
     var log: ((String) -> Void)?
     /// Вторичный взрыв (машина, цистерна): место и сила — игра зовёт ракетный взрыв.
     var onSecondary: ((SIMD3<Float>, Float) -> Void)?
-    /// Сколько всего уничтожено (для панели).
+    /// Попали в цель (имя: «бот», «дом», …) — для отклика на экране.
+    var onHit: ((String) -> Void)?
+    /// Цель уничтожена (имя: «бот», «цистерна», …) — для заметного эффекта.
+    var onDestroyed: ((String) -> Void)?
+    /// Сколько всего уничтожено (для панели) и отдельно по видам.
     private(set) var kills = 0
+    private(set) var botKills = 0
+    private(set) var structureKills = 0
     /// Сколько ботов держать вокруг игрока.
     var botTarget = 10
 
@@ -58,7 +64,7 @@ final class Targets {
         pending.removeAll()
         rams.removeAll()
         root.childNodes.forEach { $0.removeFromParentNode() }
-        kills = 0
+        kills = 0; botKills = 0; structureKills = 0
     }
 
     // MARK: - Кадр
@@ -152,11 +158,12 @@ final class Targets {
     func bullet(_ node: SCNNode, at p: SIMD3<Float>, dir: SIMD3<Float>) -> Bool {
         if node.name == Self.botName, let b = bots.first(where: { $0.node === node }) {
             b.hp -= 1
-            if b.hp <= 0 { destroyBot(b, from: p - dir * 1.5, power: 0.8) }
+            if b.hp <= 0 { destroyBot(b, from: p - dir * 1.5, power: 0.8) } else { onHit?(Self.botName) }
             return true
         }
         guard let name = node.name, name.hasPrefix(Self.structurePrefix), node.physicsBody?.type == .static else { return false }
         let kind = String(name.dropFirst(Self.structurePrefix.count))
+        onHit?(kind)
         let id = ObjectIdentifier(node)
         hits[id, default: 0] += 1
         switch kind {
@@ -171,10 +178,49 @@ final class Targets {
         return true
     }
 
+    /// Разбить машину игрока: корпус разлетается обломками, крупный горит.
+    func wreck(_ node: SCNNode, from c: SIMD3<Float>, power: Float) {
+        guard node.parent != nil else { return }
+        let pieces = shatter(node, from: c, power: power, burnt: true, life: 20)
+        pieces.first?.addChildNode(Self.makeFire(duration: 8))
+    }
+
     /// Машина игрока врезалась в бота (скорость сближения, направление удара).
     func ram(_ node: SCNNode, closing: Double, dir: SIMD3<Float>) {
         guard node.name == Self.botName, closing > 11 else { return }
         if !rams.contains(where: { $0.0 === node }) { rams.append((node, dir)) }
+    }
+
+    // MARK: - Захват цели
+
+    /// Что рядом с прицелом: точка цели, её узел и имя.
+    struct AimTarget {
+        let point: SIMD3<Float>
+        let node: SCNNode
+        let kind: String
+    }
+
+    /// Ближайшая к линии прицела цель в пределах угла (радианы) и дальности. nil — никого.
+    func aimTarget(near origin: SIMD3<Float>, direction: SIMD3<Float>, maxAngle: Float, maxDistance: Float) -> AimTarget? {
+        var best: (target: AimTarget, angle: Float)?
+        func check(_ p: SIMD3<Float>, _ n: SCNNode, _ kind: String) {
+            let rel = p - origin
+            let d = simd_length(rel)
+            guard d > 2, d < maxDistance else { return }
+            let angle = acos(max(-1, min(1, simd_dot(rel / d, direction))))
+            guard angle <= maxAngle else { return }
+            if best == nil || angle < best!.angle { best = (AimTarget(point: p, node: n, kind: kind), angle) }
+        }
+        for b in bots { check(b.node.presentation.simdWorldPosition + SIMD3(0, 0.9, 0), b.node, Self.botName) }
+        let structures = scene.rootNode.childNodes { n, _ in (n.name ?? "").hasPrefix(Self.structurePrefix) }
+        for s in structures {
+            let (c, r) = s.boundingSphere
+            let center = r > 0.1
+                ? s.simdConvertPosition(SIMD3(Float(c.x), Float(c.y), Float(c.z)), to: nil)
+                : s.simdWorldPosition + SIMD3(0, 2, 0)
+            check(center, s, String((s.name ?? "").dropFirst(Self.structurePrefix.count)))
+        }
+        return best?.target
     }
 
     // MARK: - Боты
@@ -249,7 +295,7 @@ final class Targets {
     private func destroyBot(_ b: Bot, from c: SIMD3<Float>, power: Float) {
         guard let i = bots.firstIndex(where: { $0 === b }) else { return }
         bots.remove(at: i)
-        kills += 1
+        kills += 1; botKills += 1
         let center = b.node.presentation.simdWorldPosition + SIMD3(0, 0.8, 0)
         log?(String(format: "БОТ УНИЧТОЖЕН (%.0f, %.0f)", center.x, center.z))
         let pieces = shatter(b.node, from: c, power: power, burnt: true, life: 25)
@@ -263,7 +309,7 @@ final class Targets {
     private func destroyStructure(_ s: SCNNode, from c: SIMD3<Float>, power: Float) {
         guard let name = s.name, s.parent != nil else { return }
         let kind = String(name.dropFirst(Self.structurePrefix.count))
-        kills += 1
+        kills += 1; structureKills += 1
         log?("РАЗРУШЕНО: \(kind)")
         switch kind {
         case "водокачка", "вышка":

@@ -2,13 +2,14 @@ import SceneKit
 
 /// Какие машины есть на полигоне.
 enum VehicleKind: String, CaseIterable, Identifiable {
-    case jeep, truck, car
+    case jeep, truck, car, jet
     var id: String { rawValue }
     var title: String {
         switch self {
         case .jeep: "Джип"
         case .truck: "Грузовичок"
         case .car: "Легковушка"
+        case .jet: "Истребитель"
         }
     }
     var subtitle: String {
@@ -16,6 +17,7 @@ enum VehicleKind: String, CaseIterable, Identifiable {
         case .jeep: "Полный привод, высокая подвеска, открытый верх"
         case .truck: "Тяжёлый и мощный, с кузовом, неповоротливый"
         case .car: "Низкая и быстрая, цепкая на дороге, вязнет в грязи"
+        case .jet: "Крылья и оружие всегда с собой: разгон, отрыв и крен одним движением руля"
         }
     }
     var icon: String {
@@ -23,8 +25,11 @@ enum VehicleKind: String, CaseIterable, Identifiable {
         case .jeep: "suv.side.fill"
         case .truck: "box.truck.fill"
         case .car: "car.fill"
+        case .jet: "airplane"
         }
     }
+    /// Крылья, турбина и оружие включены всегда, без модов.
+    var alwaysArmed: Bool { self == .jet }
 }
 
 /// Размеры и характер машины.
@@ -86,6 +91,14 @@ struct VehicleSpec {
                                hoodCam: SCNVector3(0, 0.75, -1.2), chaseDistance: 8.3, chaseHeight: 0.33, mudPenalty: 0.6,
                                jetMount: SCNVector3(0, 0.45, 2.25), wingMount: SCNVector3(0.86, 0.22, -0.3),
                                weaponMount: SCNVector3(0, 0.98, 0.25))
+        case .jet:
+            return VehicleSpec(mass: 1500, engineForce: 3400, dragCoef: 0.12, track: 0.95, frontZ: -2.0, rearZ: 1.9,
+                               wheelRadius: 0.38, tireWidth: 0.3, mountY: 0.0, restLength: 0.24, stiffness: 44, travelCm: 16,
+                               grip: 1.3, comY: -0.35, maxSteer: 0.5, showSuspension: false, springX: 0.7, springTop: 0.0,
+                               seat: SCNVector3(-0.3, 0.3, -0.4), steeringWheel: SCNVector3(-0.3, 0.5, -0.7),
+                               hoodCam: SCNVector3(0, 1.0, -2.3), chaseDistance: 13.5, chaseHeight: 0.4, mudPenalty: 0.8,
+                               jetMount: SCNVector3(0, 0.5, 2.9), wingMount: SCNVector3(0.9, 0.2, 0.4),
+                               weaponMount: SCNVector3(0, 0.74, -0.9))
         }
     }
 }
@@ -117,15 +130,28 @@ final class Vehicle {
     let jetLight: SCNLight
     let wingHinges: [SCNNode]   // правое, левое
     let weapons: SCNNode
-    let gunBarrels: SCNNode      // крутится, когда пулемёт стреляет
-    /// Откуда вылетают ракеты и пули (координаты кузова), куда смотрят — вперёд (−Z).
-    var rocketMuzzle: SCNVector3 { SCNVector3(spec.weaponMount.x + 0.38, spec.weaponMount.y + 0.05, spec.weaponMount.z - 0.75) }
-    var gunMuzzle: SCNVector3 { SCNVector3(spec.weaponMount.x - 0.38, spec.weaponMount.y + 0.02, spec.weaponMount.z - 1.0) }
+    var gunBarrels: SCNNode = SCNNode()   // крутится, когда пулемёт стреляет
+    /// Откуда вылетают ракеты (координаты кузова): у истребителя — из-под обоих крыльев.
+    var rocketMuzzles: [SCNVector3] {
+        kind == .jet
+            ? [SCNVector3(-1.9, -0.16, -0.2), SCNVector3(1.9, -0.16, -0.2)]
+            : [SCNVector3(spec.weaponMount.x + 0.38, spec.weaponMount.y + 0.05, spec.weaponMount.z - 0.75)]
+    }
+    /// Откуда вылетают пули: у истребителя — из пушек под обоими крыльями.
+    var gunMuzzles: [SCNVector3] {
+        kind == .jet
+            ? [SCNVector3(-1.15, 0.03, -1.02), SCNVector3(1.15, 0.03, -1.02)]
+            : [SCNVector3(spec.weaponMount.x - 0.38, spec.weaponMount.y + 0.02, spec.weaponMount.z - 1.0)]
+    }
+    var rocketMuzzle: SCNVector3 { rocketMuzzles[0] }
+    var gunMuzzle: SCNVector3 { gunMuzzles[0] }
 
     /// Голова и туловище водителя: их не видно из кабины (камера у него в голове).
     static let driverBodyMask = 1 << 1
     /// Стёкла: из кабины и с капота их не рисуем — иначе изнутри всё мутное.
     static let glassMask = 1 << 2
+    /// Колёса: из кабины их не рисуем — переднее колесо закрывает весь обзор.
+    static let gearMask = 1 << 3
 
     struct Spring {
         let rings: [SCNNode]
@@ -164,6 +190,7 @@ final class Vehicle {
         case .jeep: shapeParts = Self.buildJeep(root, spec)
         case .truck: shapeParts = Self.buildTruck(root, spec)
         case .car: shapeParts = Self.buildCar(root, spec)
+        case .jet: shapeParts = Self.buildJet(root, spec)
         }
         var parts = shapeParts
         if spec.showSuspension {
@@ -246,10 +273,12 @@ final class Vehicle {
         var ws: [SCNPhysicsVehicleWheel] = []
         var spins: [SCNNode] = []
         var dirt: [SCNParticleSystem] = []
-        let positions = [
-            SCNVector3(-spec.track, spec.mountY, spec.frontZ), SCNVector3(spec.track, spec.mountY, spec.frontZ),
-            SCNVector3(-spec.track, spec.mountY, spec.rearZ), SCNVector3(spec.track, spec.mountY, spec.rearZ),
-        ]
+        // У истребителя шасси трёхопорное: одно колесо спереди, два сзади.
+        let positions: [SCNVector3] = kind == .jet
+            ? [SCNVector3(0, spec.mountY, spec.frontZ),
+               SCNVector3(-spec.track, spec.mountY, spec.rearZ), SCNVector3(spec.track, spec.mountY, spec.rearZ)]
+            : [SCNVector3(-spec.track, spec.mountY, spec.frontZ), SCNVector3(spec.track, spec.mountY, spec.frontZ),
+               SCNVector3(-spec.track, spec.mountY, spec.rearZ), SCNVector3(spec.track, spec.mountY, spec.rearZ)]
         let rimColor = kind == .car ? Self.mat(0.75, 0.75, 0.78, rough: 0.25, metal: 0.9) : Self.steel
         for p in positions {
             let holder = SCNNode()
@@ -283,6 +312,7 @@ final class Vehicle {
             holder.addChildNode(em)
             dirt.append(ps)
 
+            holder.enumerateHierarchy { n, _ in n.categoryBitMask = Self.gearMask }
             let w = SCNPhysicsVehicleWheel(node: holder)
             // SceneKit отсчитывает крепление колёс от центра масс, а не от середины кузова: без поправки
             // опущенный центр масс поднимает машину на ту же величину.
@@ -306,8 +336,13 @@ final class Vehicle {
         vehicle = SCNPhysicsVehicle(chassisBody: body, wheels: ws)
 
         // Водитель и руль.
-        steeringSpin = Self.buildDriver(root, seat: spec.seat, wheel: spec.steeringWheel,
-                                        shirt: kind == .truck ? Self.mat(0.2, 0.35, 0.65) : kind == .car ? Self.mat(0.85, 0.85, 0.82) : Self.mat(0.75, 0.22, 0.18))
+        // У истребителя пилота не рисуем: кокпит закрыт, а фигурка торчала бы над фонарём.
+        if kind == .jet {
+            steeringSpin = SCNNode()
+        } else {
+            steeringSpin = Self.buildDriver(root, seat: spec.seat, wheel: spec.steeringWheel,
+                                            shirt: kind == .truck ? Self.mat(0.2, 0.35, 0.65) : kind == .car ? Self.mat(0.85, 0.85, 0.82) : Self.mat(0.75, 0.22, 0.18))
+        }
 
         // Турбина: корпус, кольцо, сопло; пламя и свет — когда работает.
         jet = SCNNode()
@@ -365,25 +400,47 @@ final class Vehicle {
         var hinges: [SCNNode] = []
         let wingM = Self.mat(0.95, 0.78, 0.1, rough: 0.35, metal: 0.3)
         let stripeM = Self.mat(0.85, 0.15, 0.1, rough: 0.4)
+        let jetWingM = Self.mat(0.45, 0.48, 0.54, rough: 0.4, metal: 0.6)
         for side in [CGFloat(1), -1] {
             let hinge = SCNNode()
             hinge.position = SCNVector3(spec.wingMount.x * side, spec.wingMount.y, spec.wingMount.z)
-            let span: CGFloat = kind == .truck ? 3.4 : 3.0
-            let wing = SCNBox(width: span, height: 0.07, length: 1.3, chamferRadius: 0.03)
-            wing.materials = [wingM]
-            let wn = SCNNode(geometry: wing)
-            wn.position = SCNVector3(side * span / 2, 0, 0.55)
-            hinge.addChildNode(wn)
-            let stripe = SCNBox(width: span * 0.9, height: 0.075, length: 0.18, chamferRadius: 0.02)
-            stripe.materials = [stripeM]
-            let sn = SCNNode(geometry: stripe)
-            sn.position = SCNVector3(side * span / 2, 0.002, 0.15)
-            hinge.addChildNode(sn)
-            let tip = SCNBox(width: 0.06, height: 0.35, length: 0.7, chamferRadius: 0.02)
-            tip.materials = [stripeM]
-            let tn = SCNNode(geometry: tip)
-            tn.position = SCNVector3(side * span, 0.15, 0.75)
-            hinge.addChildNode(tn)
+            if kind == .jet {
+                // Крыло истребителя: стреловидное, отведено немного назад, с красной законцовкой.
+                let span: CGFloat = 3.4
+                let wing = SCNBox(width: span, height: 0.08, length: 1.9, chamferRadius: 0.02)
+                wing.materials = [jetWingM]
+                let wn = SCNNode(geometry: wing)
+                wn.position = SCNVector3(side * span / 2, 0, 0.45)
+                wn.eulerAngles.y = -side * 0.22
+                let stripe = SCNBox(width: span * 0.9, height: 0.085, length: 0.2, chamferRadius: 0.02)
+                stripe.materials = [stripeM]
+                let sn = SCNNode(geometry: stripe)
+                sn.position = SCNVector3(0, 0.004, -0.55)
+                wn.addChildNode(sn)
+                let tip = SCNBox(width: 0.1, height: 0.42, length: 1.0, chamferRadius: 0.02)
+                tip.materials = [stripeM]
+                let tn = SCNNode(geometry: tip)
+                tn.position = SCNVector3(side * (span / 2 - 0.02), 0.13, 0.3)
+                wn.addChildNode(tn)
+                hinge.addChildNode(wn)
+            } else {
+                let span: CGFloat = kind == .truck ? 3.4 : 3.0
+                let wing = SCNBox(width: span, height: 0.07, length: 1.3, chamferRadius: 0.03)
+                wing.materials = [wingM]
+                let wn = SCNNode(geometry: wing)
+                wn.position = SCNVector3(side * span / 2, 0, 0.55)
+                hinge.addChildNode(wn)
+                let stripe = SCNBox(width: span * 0.9, height: 0.075, length: 0.18, chamferRadius: 0.02)
+                stripe.materials = [stripeM]
+                let sn = SCNNode(geometry: stripe)
+                sn.position = SCNVector3(side * span / 2, 0.002, 0.15)
+                hinge.addChildNode(sn)
+                let tip = SCNBox(width: 0.06, height: 0.35, length: 0.7, chamferRadius: 0.02)
+                tip.materials = [stripeM]
+                let tn = SCNNode(geometry: tip)
+                tn.position = SCNVector3(side * span, 0.15, 0.75)
+                hinge.addChildNode(tn)
+            }
             hinge.isHidden = true
             root.addChildNode(hinge)
             hinges.append(hinge)
@@ -434,22 +491,83 @@ final class Vehicle {
         }
         weapons.addChildNode(barrels)
         gunBarrels = barrels
+        if kind == .jet {
+            // Истребителю — блоки ракет и пушки под обоими крыльями, симметрично.
+            weapons.childNodes.forEach { $0.removeFromParentNode() }
+            weapons.position = SCNVector3Zero
+            gunBarrels = SCNNode()
+            for side in [CGFloat(-1), 1] {
+                let pylon = SCNBox(width: 0.07, height: 0.14, length: 0.7, chamferRadius: 0.02)
+                pylon.materials = [Self.dark]
+                let pn = SCNNode(geometry: pylon)
+                pn.position = SCNVector3(side * 1.9, -0.02, 0.4)
+                weapons.addChildNode(pn)
+                let pod = SCNBox(width: 0.3, height: 0.28, length: 1.0, chamferRadius: 0.05)
+                pod.materials = [Self.mat(0.3, 0.36, 0.2, rough: 0.6, metal: 0.3)]
+                let pdn = SCNNode(geometry: pod)
+                pdn.position = SCNVector3(side * 1.9, -0.18, 0.35)
+                weapons.addChildNode(pdn)
+                for (dx, dy) in [(-0.07, -0.06), (0.07, -0.06), (-0.07, 0.06), (0.07, 0.06)] as [(CGFloat, CGFloat)] {
+                    let tube = SCNCylinder(radius: 0.05, height: 0.06)
+                    tube.materials = [Self.dark]
+                    let tn = SCNNode(geometry: tube)
+                    tn.eulerAngles.x = .pi / 2
+                    tn.position = SCNVector3(side * 1.9 + dx, -0.18 + dy, -0.17)
+                    weapons.addChildNode(tn)
+                }
+                let barrel = SCNCylinder(radius: 0.045, height: 1.1)
+                barrel.materials = [gunMetal]
+                let bn = SCNNode(geometry: barrel)
+                bn.eulerAngles.x = .pi / 2
+                bn.position = SCNVector3(side * 1.15, 0.03, -0.45)
+                weapons.addChildNode(bn)
+            }
+        }
         weapons.isHidden = true
         root.addChildNode(weapons)
 
         // Камеры. Из кабины — в голове водителя (туловище и голова этой камере не видны, руки и руль — видны).
         cockpitCamera = SCNNode()
         cockpitCamera.camera = Self.makeCamera(fov: 78)
-        cockpitCamera.camera!.categoryBitMask = ~(Self.driverBodyMask | Self.glassMask)
+        cockpitCamera.camera!.categoryBitMask = ~(Self.driverBodyMask | Self.glassMask | Self.gearMask)
         cockpitCamera.camera!.zNear = 0.03
         // Глаза водителя чуть сзади и выше — в кадре видно руки и руль.
         cockpitCamera.position = SCNVector3(spec.seat.x, spec.seat.y + 0.74, spec.seat.z + 0.16)
         cockpitCamera.eulerAngles.x = -0.14
+        if kind == .jet {
+            // Кабина истребителя: глаза в фонаре, впереди — приборная панель с экранами и рамка ИЛС.
+            cockpitCamera.position = SCNVector3(0, 0.9, -0.2)
+            cockpitCamera.eulerAngles.x = -0.16
+            let dash = SCNBox(width: 0.52, height: 0.12, length: 0.35, chamferRadius: 0.03)
+            dash.materials = [Self.mat(0.09, 0.1, 0.11, rough: 0.9)]
+            let dn = SCNNode(geometry: dash)
+            dn.position = SCNVector3(0, 0.74, -0.95)
+            dn.eulerAngles.x = -0.55
+            root.addChildNode(dn)
+            for x in [CGFloat(-0.16), 0.16] {
+                let screen = SCNBox(width: 0.16, height: 0.07, length: 0.02, chamferRadius: 0.01)
+                let m = Self.mat(0.15, 0.9, 0.7, rough: 0.2)
+                m.emission.contents = NSColor(calibratedRed: 0.2, green: 0.9, blue: 0.6, alpha: 1)
+                screen.materials = [m]
+                let sn = SCNNode(geometry: screen)
+                sn.position = SCNVector3(x, 0.8, -0.86)
+                sn.eulerAngles.x = -0.2
+                root.addChildNode(sn)
+            }
+            // Рамка фонаря по бокам — ощущение кокпита.
+            for side in [CGFloat(-1), 1] {
+                let rail = SCNBox(width: 0.03, height: 0.03, length: 1.2, chamferRadius: 0.01)
+                rail.materials = [Self.mat(0.2, 0.22, 0.25, rough: 0.6, metal: 0.4)]
+                let rn = SCNNode(geometry: rail)
+                rn.position = SCNVector3(side * 0.24, 0.8, -0.85)
+                root.addChildNode(rn)
+            }
+        }
         root.addChildNode(cockpitCamera)
 
         hoodCamera = SCNNode()
         hoodCamera.camera = Self.makeCamera(fov: 68)
-        hoodCamera.camera!.categoryBitMask = ~(Self.driverBodyMask | Self.glassMask)
+        hoodCamera.camera!.categoryBitMask = ~(Self.driverBodyMask | Self.glassMask | Self.gearMask)
         hoodCamera.position = spec.hoodCam
         root.addChildNode(hoodCamera)
         setWings(0)
@@ -485,9 +603,18 @@ final class Vehicle {
 
     /// Крылья: 0 — сложены вдоль борта назад, 1 — раскрыты в стороны.
     func setWings(_ open: Double) {
-        let fold = CGFloat(1 - open) * 1.45
+        let maxFold: CGFloat = kind == .jet ? 1.15 : 1.45
+        let fold = CGFloat(1 - open) * maxFold
         wingHinges[0].eulerAngles = SCNVector3(0, -fold, CGFloat(open) * 0.05)
         wingHinges[1].eulerAngles = SCNVector3(0, fold, -CGFloat(open) * 0.05)
+    }
+
+    /// Передние колёса (у истребителя одно).
+    var frontWheels: [Int] { kind == .jet ? [0] : [0, 1] }
+
+    /// Шасси: вверх — колёса прячутся при взлёте.
+    func setGear(down: Bool) {
+        for w in wheels { w.node.isHidden = !down }
     }
 
     /// Пламя турбины: 0…1.
@@ -795,6 +922,56 @@ final class Vehicle {
             (SCNBox(width: 1.72, height: 0.45, length: 4.2, chamferRadius: 0), SCNVector3(0, 0, 0)),
             (SCNBox(width: 1.5, height: 0.6, length: 1.9, chamferRadius: 0), SCNVector3(0, 0.55, 0.1)),
         ]
+    }
+
+    /// Истребитель: обтекаемый корпус, конус носа, сужение к хвосту, фонарь и кили.
+    private static func buildJet(_ root: SCNNode, _ s: VehicleSpec) -> [(SCNGeometry, SCNVector3)] {
+        let hull = mat(0.52, 0.56, 0.63, rough: 0.32, metal: 0.7)
+        let hull2 = mat(0.40, 0.44, 0.50, rough: 0.4, metal: 0.6)
+        let darkSteel = mat(0.12, 0.13, 0.14, rough: 0.5, metal: 0.7)
+
+        func add(_ g: SCNGeometry, _ p: SCNVector3, _ e: SCNVector3 = SCNVector3Zero) -> SCNNode {
+            let n = SCNNode(geometry: g)
+            n.position = p
+            n.eulerAngles = e
+            root.addChildNode(n)
+            return n
+        }
+
+        // Обтекаемый корпус: капсула вдоль оси, конус носа и сужение к хвосту.
+        let body = SCNCapsule(capRadius: 0.42, height: 4.6)
+        body.materials = [hull]
+        add(body, SCNVector3(0, 0.30, 0.1), SCNVector3(CGFloat.pi / 2, 0, 0))
+        let nose = SCNCone(topRadius: 0.03, bottomRadius: 0.42, height: 1.7)
+        nose.materials = [hull]
+        add(nose, SCNVector3(0, 0.30, -2.95), SCNVector3(-CGFloat.pi / 2, 0, 0))
+        let tailCone = SCNCone(topRadius: 0.24, bottomRadius: 0.42, height: 0.9)
+        tailCone.materials = [hull2]
+        add(tailCone, SCNVector3(0, 0.30, 2.75), SCNVector3(CGFloat.pi / 2, 0, 0))
+        // Фонарь кабины и гребень за ним.
+        let canopy = SCNBox(width: 0.46, height: 0.2, length: 1.3, chamferRadius: 0.1)
+        canopy.materials = [glass]
+        add(canopy, SCNVector3(0, 0.62, -0.9)).categoryBitMask = glassMask
+        let spine = SCNBox(width: 0.4, height: 0.12, length: 2.4, chamferRadius: 0.06)
+        spine.materials = [hull2]
+        add(spine, SCNVector3(0, 0.66, 0.5))
+        // Воздухозаборники по бокам.
+        for side in [CGFloat(-1), 1] {
+            let intake = SCNBox(width: 0.2, height: 0.3, length: 1.3, chamferRadius: 0.06)
+            intake.materials = [darkSteel]
+            add(intake, SCNVector3(side * 0.45, 0.24, -0.25))
+        }
+        // Киль и стабилизатор.
+        for side in [CGFloat(-1), 1] {
+            let fin = SCNBox(width: 0.06, height: 0.8, length: 0.95, chamferRadius: 0.02)
+            fin.materials = [hull2]
+            add(fin, SCNVector3(side * 0.34, 0.8, 2.25), SCNVector3(0, 0, side * 0.12))
+        }
+        let stab = SCNBox(width: 2.2, height: 0.055, length: 0.65, chamferRadius: 0.02)
+        stab.materials = [hull2]
+        add(stab, SCNVector3(0, 0.34, 2.4))
+        // Тело для физики — только фюзеляж: крылья не должны цеплять препятствия.
+        return [(SCNBox(width: 1.5, height: 0.78, length: 5.8, chamferRadius: 0), SCNVector3(0, 0.3, 0.1))]
     }
 
     private static func headlights(_ root: SCNNode, x: CGFloat, y: CGFloat, z: CGFloat) {

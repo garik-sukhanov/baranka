@@ -5,6 +5,16 @@ import SceneKit
 /// Пулемёт бьёт мгновенно (луч) с трассером: ящики отлетают, ёлка падает после нескольких попаданий.
 /// Всё работает в потоке рендера SceneKit.
 final class Armory {
+    /// Куда сейчас смотрит ствол. Задаёт игра каждый кадр (поток рендера).
+    struct Aim {
+        /// Точка попадания по линии ствола — в ней рисуется перекрестие.
+        var point: SIMD3<Float>
+        /// Направление ствола.
+        var direction: SIMD3<Float>
+        /// Цель рядом с линией прицела (точка прицеливания) — для лёгкой подстройки ракеты.
+        var lock: SIMD3<Float>?
+    }
+
     private let scene: SCNScene
     private let audio: DriveAudio
     /// Ёлку повалить: узел, направление, сила (скорость), сбила ли машина.
@@ -16,15 +26,20 @@ final class Armory {
     /// Пуля попала в узел: цели забирают попадание себе (вернули true) — дальше не обрабатываем.
     var onBulletHit: ((SCNNode, SIMD3<Float>, SIMD3<Float>) -> Bool)?
     var log: ((String) -> Void)?
+    /// Прицел этого кадра.
+    var aim: Aim?
 
     private struct Rocket {
         let node: SCNNode
         var vel: SIMD3<Float>
         var life: Float
+        /// Точка захваченной цели: ракета мягко доворачивается на неё первые доли секунды.
+        var lock: SIMD3<Float>?
     }
     private var rockets: [Rocket] = []
     private var rocketCooldown: Double = 0
     private var gunCooldown: Double = 0
+    private var gunSide = 0
     private var tube = 0
     private var treeHits: [ObjectIdentifier: Int] = [:]
     private(set) var shotsFired = 0
@@ -65,15 +80,28 @@ final class Armory {
 
     private func launchRocket(from p: SCNNode, car: Vehicle, fwd: SIMD3<Float>, carVel: SIMD3<Float>) {
         let offsets: [(CGFloat, CGFloat)] = [(-0.1, -0.08), (0.1, -0.08), (-0.1, 0.08), (0.1, 0.08)]
-        let o = offsets[tube % 4]
+        let o = offsets[tube % offsets.count]
+        let muzzles = car.rocketMuzzles
+        let m = muzzles[tube % muzzles.count]
         tube += 1
-        let m = car.rocketMuzzle
         let start = p.simdConvertPosition(SIMD3(Float(m.x + o.0), Float(m.y + o.1), Float(m.z)), to: nil)
+        // Ракета идёт по линии ствола — туда же, куда смотрит перекрестие.
+        var dir = aim?.direction ?? fwd
+        // Захват: если цель рядом с прицелом — небольшой доворот на неё (не самонаведение).
+        var lock = aim?.lock
+        if let target = lock {
+            let to = simd_normalize(target - start)
+            if simd_dot(dir, to) > 0.6 {
+                dir = simd_normalize(dir * 0.85 + to * 0.15)
+            } else {
+                lock = nil // цель далеко от направления — не трогаем
+            }
+        }
         let node = Self.makeRocket()
         node.simdPosition = start
-        node.simdLook(at: start + fwd, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
+        node.simdLook(at: start + dir, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
         scene.rootNode.addChildNode(node)
-        rockets.append(Rocket(node: node, vel: carVel + fwd * 58 + SIMD3(0, 0.6, 0), life: 0))
+        rockets.append(Rocket(node: node, vel: carVel + dir * 58 + SIMD3(0, 0.6, 0), life: 0, lock: lock))
         audio.rocket()
         shotsFired += 1
     }
@@ -84,6 +112,21 @@ final class Armory {
             r.life += dt
             r.vel.y -= 2.5 * dt // ракета чуть проседает
             let a = r.node.simdPosition
+            // Мягкая подстройка на захваченную цель: первые ~0.9 с и не больше ~15° за весь полёт.
+            if let lock = r.lock, r.life < 0.9 {
+                let to = lock - a
+                let d = simd_length(to)
+                if d > 1 {
+                    let cur = simd_normalize(r.vel)
+                    let want = to / d
+                    let angle = acos(max(-1, min(1, simd_dot(cur, want))))
+                    let step = min(angle, dt * 0.3)
+                    let axis = simd_cross(cur, want)
+                    if step > 1e-4, simd_length(axis) > 1e-4 {
+                        r.vel = simd_quatf(angle: step, axis: simd_normalize(axis)).act(cur) * simd_length(r.vel)
+                    }
+                }
+            }
             let b = a + r.vel * dt
             let hits = scene.physicsWorld.rayTestWithSegment(from: SCNVector3(a), to: SCNVector3(b), options: [
                 .collisionBitMask: PhysicsMask.terrain | PhysicsMask.obstacle,
@@ -146,11 +189,25 @@ final class Armory {
 
     private func fireGun(from p: SCNNode, car: Vehicle, fwd: SIMD3<Float>) {
         shotsFired += 1
-        let m = car.gunMuzzle
+        let muzzles = car.gunMuzzles
+        let m = muzzles[gunSide % muzzles.count]
+        gunSide += 1
         let start = p.simdConvertPosition(SIMD3(Float(m.x), Float(m.y), Float(m.z)), to: nil)
-        // Лёгкий разброс.
-        let spread = SIMD3<Float>(Float.random(in: -0.012...0.012), Float.random(in: -0.008...0.012), Float.random(in: -0.012...0.012))
-        let dir = simd_normalize(fwd + spread)
+        // Бьём в точку под перекрестием. Ствол на крыше, а не в глазах камеры —
+        // без этого трассер уходил выше прицела (и вообще выше горизонта).
+        var dir: SIMD3<Float>
+        if let aim {
+            let to = aim.point - start
+            dir = simd_length(to) > 0.5 ? simd_normalize(to) : simd_normalize(aim.direction)
+        } else {
+            dir = simd_normalize(fwd)
+        }
+        // Лёгкий равномерный разброс, без перекоса вверх.
+        let spread = SIMD3<Float>(Float.random(in: -0.01...0.01), Float.random(in: -0.01...0.01), Float.random(in: -0.01...0.01))
+        dir = simd_normalize(dir + spread)
+        if ProcessInfo.processInfo.environment["BARANKA_DEBUG_WEAPONS"] != nil, shotsFired % 6 == 0 {
+            log?(String(format: "ПУЛЕМЁТ: вверх %+.2f, дальность %.0f м", dir.y, simd_distance(start, start + dir * 260)))
+        }
         let end = start + dir * 260
         let hits = scene.physicsWorld.rayTestWithSegment(from: SCNVector3(start), to: SCNVector3(end), options: [
             .collisionBitMask: PhysicsMask.terrain | PhysicsMask.obstacle,
@@ -160,6 +217,9 @@ final class Armory {
         let hitPoint: SIMD3<Float>
         if let h = hits.first {
             hitPoint = SIMD3(Float(h.worldCoordinates.x), Float(h.worldCoordinates.y), Float(h.worldCoordinates.z))
+            if ProcessInfo.processInfo.environment["BARANKA_DEBUG_WEAPONS"] != nil {
+                log?(String(format: "ПОПАДАНИЕ: %@ в %.0f м", h.node.name ?? "?", simd_distance(start, hitPoint)))
+            }
             let n = h.node
             if onBulletHit?(n, hitPoint, dir) == true {
                 // попадание забрали цели

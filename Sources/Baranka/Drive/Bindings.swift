@@ -3,6 +3,7 @@ import Foundation
 /// Что можно делать кнопками руля в игре.
 enum ControlAction: String, CaseIterable, Codable, Identifiable {
     case gearForward, gearReverse, camera, reset, horn, menu, turbo, wings, rocket, gun, pitchUp, pitchDown
+    case trickLeft, trickRight
 
     var id: String { rawValue }
 
@@ -20,6 +21,8 @@ enum ControlAction: String, CaseIterable, Codable, Identifiable {
         case .gun: "Пулемёт"
         case .pitchUp: "В полёте: нос вверх"
         case .pitchDown: "В полёте: нос вниз"
+        case .trickLeft: "Кувырок влево"
+        case .trickRight: "Кувырок вправо"
         }
     }
 
@@ -39,6 +42,8 @@ enum ControlAction: String, CaseIterable, Codable, Identifiable {
         .gun: [6, 12],           // левый лепесток, L3
         .pitchUp: [13],          // КПП на себя
         .pitchDown: [14],        // КПП от себя
+        .trickLeft: [8],         // L2
+        .trickRight: [7],        // R2
     ]
 }
 

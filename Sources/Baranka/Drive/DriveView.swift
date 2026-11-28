@@ -72,6 +72,8 @@ struct DriveRootView: View {
             SceneContainer(game: game)
                 .ignoresSafeArea()
             HUDView(game: game, wheel: wheel)
+            CrashedOverlay(game: game)
+            if game.weaponsOn { AimOverlay(game: game) }
             MenuOverlay(game: game)
         }
         .background(Color.black)
@@ -133,17 +135,11 @@ struct HUDView: View {
         let h = game.hud
         VStack {
             HStack(alignment: .top) {
-                HintList(keyboard: h.usingKeyboard, camera: h.camera, turbo: game.modTurbo, wings: game.modWings, weapons: game.modWeapons,
+                HintList(keyboard: h.usingKeyboard, camera: h.camera, turbo: game.turboOn, wings: game.wingsOn, weapons: game.weaponsOn,
                          version: game.bindingsVersion)
                 Spacer()
-                if h.kills > 0 {
-                    HStack(spacing: 6) {
-                        Image(systemName: "flame.fill").font(.system(size: 16, weight: .bold)).foregroundStyle(Retro.orange)
-                        Text("СБИТО \(h.kills)").font(Retro.font(24))
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 6)
-                    .background(Slant(skew: 10).fill(Color.black.opacity(0.45)))
-                }
+                KillTally(cars: h.botKills, buildings: h.structureKills, planes: h.planeKills,
+                          satellites: h.satelliteKills, ships: h.shipKills)
                 if h.lastHit > 0.05 {
                     Text("БАМ!")
                         .font(Retro.font(46))
@@ -178,12 +174,13 @@ struct HUDView: View {
                     HStack(spacing: 8) {
                         StatusBadge(icon: "arrow.up.and.down.and.arrow.left.and.right", title: "ВОЗДУХ", on: h.airborne, color: .cyan)
                         StatusBadge(icon: "drop.fill", title: "ГРЯЗЬ", on: h.inMud, color: .brown)
-                        if game.modTurbo {
-                            StatusBadge(icon: "flame.fill", title: h.turbo ? "ТУРБО!" : "ТУРБО", on: h.turboArmed,
+                        if game.turboOn {
+                            StatusBadge(icon: "flame.fill", title: h.turbo ? "ТУРБО!" : "ТУРБО", on: h.turboArmed || game.kind.alwaysArmed,
                                         color: h.turbo ? Retro.orange : Retro.yellow)
                         }
-                        if game.modWings { StatusBadge(icon: "airplane", title: "КРЫЛЬЯ", on: h.wings, color: Retro.yellow) }
+                        if game.wingsOn { StatusBadge(icon: "airplane", title: "КРЫЛЬЯ", on: h.wings, color: Retro.yellow) }
                     }
+                    HullBar(value: h.integrity)
                 }
                 .frame(minWidth: 330, alignment: .leading)
                 .fixedSize()
@@ -242,6 +239,58 @@ struct HUDView: View {
     }
 }
 
+/// Счётчики уничтоженного по видам: только значки и числа, компактно в правом верхнем углу.
+struct KillTally: View {
+    let cars: Int
+    let buildings: Int
+    let planes: Int
+    let satellites: Int
+    let ships: Int
+
+    private var items: [(icon: String, n: Int)] {
+        [("car.fill", cars), ("house.fill", buildings), ("airplane", planes),
+         ("antenna.radiowaves.left.and.right", satellites), ("sparkles", ships)]
+    }
+
+    var body: some View {
+        let shown = items.filter { $0.n > 0 }
+        if !shown.isEmpty {
+            HStack(spacing: 12) {
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
+                    HStack(spacing: 4) {
+                        Image(systemName: item.icon).font(.system(size: 14, weight: .bold))
+                        Text("\(item.n)").font(Retro.font(18).monospacedDigit())
+                    }
+                }
+            }
+            .foregroundStyle(Retro.yellow)
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(Capsule().fill(Color.black.opacity(0.45)))
+        }
+    }
+}
+
+/// Датчик целостности корпуса: полоска с процентом, краснеет к нулю.
+struct HullBar: View {
+    let value: Double
+
+    private var color: Color { value > 0.6 ? .green : value > 0.3 ? Retro.yellow : .red }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("КОРПУС").font(Retro.light(14)).opacity(0.7)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.15))
+                Capsule().fill(color).frame(width: max(2, 150 * value))
+            }
+            .frame(width: 150, height: 7)
+            Text("\(Int((max(0, value) * 100).rounded()))%")
+                .font(Retro.light(14).monospacedDigit())
+                .foregroundStyle(color)
+        }
+    }
+}
+
 /// Значок состояния: горит цветом, когда активно, иначе — тусклый.
 struct StatusBadge: View {
     let icon: String
@@ -277,7 +326,8 @@ struct HintList: View {
     private var rows: [(String, String)] {
         var r: [(String, String)]
         if keyboard {
-            r = [("↑ ↓ ← →", "газ, тормоз, руль"), ("G / B", "вперёд / назад"), ("C", "камера"), ("R", "на колёса"), ("H", "гудок")]
+            r = [("↑ ↓ ← →", "газ, тормоз, руль"), ("G / B", "вперёд / назад"), ("C", "камера"), ("R", "на колёса"), ("H", "гудок"),
+                 ("Z / X", "кувырок влево / вправо")]
             if turbo { r.append(("ПРОБЕЛ", "турбо вкл / выкл, тяга — газом")) }
             if wings { r.append(("Q", "крылья: раскрыть / сложить")); r.append(("B / G в полёте", "нос вверх / вниз")) }
             if weapons { r.append(("E", "ракета")); r.append(("F", "пулемёт")) }
@@ -313,6 +363,141 @@ struct HintList: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.35)))
     }
 
+}
+
+// MARK: - Прицел
+
+/// Перекрестие по центру экрана, рамка захвата на цели, маркер попадания и баннер уничтожения.
+struct AimOverlay: View {
+    @ObservedObject var game: DriveGame
+
+    var body: some View {
+        let h = game.hud
+        GeometryReader { geo in
+            ZStack {
+                if let p = h.lockAt {
+                    CornerBrackets()
+                        .stroke(Retro.yellow, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .frame(width: 74, height: 74)
+                        .shadow(color: Retro.orange, radius: 7)
+                        .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                }
+                if let p = h.aimAt {
+                    Crosshair(lock: h.lockOn, hit: h.hitMarker)
+                        .position(x: p.x * geo.size.width, y: p.y * geo.size.height)
+                }
+                if h.killFlash > 0.02, let name = h.killName {
+                    KillBanner(name: name, flash: h.killFlash)
+                        .position(x: geo.size.width / 2, y: geo.size.height * 0.3)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .opacity(game.menuOpen ? 0 : 1)
+    }
+}
+
+struct Crosshair: View {
+    let lock: Bool
+    let hit: Double
+
+    private var color: Color { lock ? Retro.yellow : .white }
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(color, lineWidth: 1.5).frame(width: 30, height: 30).opacity(0.9)
+            Circle().fill(color).frame(width: 3.5, height: 3.5)
+            // Насечки по четырём сторонам.
+            Capsule().fill(color).frame(width: 1.5, height: 7).offset(y: -22)
+            Capsule().fill(color).frame(width: 1.5, height: 7).offset(y: 22)
+            Capsule().fill(color).frame(width: 7, height: 1.5).offset(x: -22)
+            Capsule().fill(color).frame(width: 7, height: 1.5).offset(x: 22)
+            if lock {
+                Circle().stroke(Retro.orange, lineWidth: 1).frame(width: 40, height: 40).opacity(0.55)
+            }
+            // Маркер попадания: вспыхивает крестиком.
+            if hit > 0.02 {
+                ZStack {
+                    Rectangle().fill(Color.white).frame(width: 26, height: 2).rotationEffect(.degrees(45))
+                    Rectangle().fill(Color.white).frame(width: 26, height: 2).rotationEffect(.degrees(-45))
+                }
+                .scaleEffect(1 + (1 - hit) * 0.5)
+                .opacity(min(1, hit * 1.6))
+                .shadow(color: Retro.orange, radius: 3)
+            }
+        }
+        .shadow(color: .black.opacity(0.8), radius: 2)
+    }
+}
+
+/// Рамка захвата: четыре уголка вокруг цели.
+struct CornerBrackets: Shape {
+    var halfSize: CGFloat = 30
+    var arm: CGFloat = 12
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let x0 = r.midX - halfSize, x1 = r.midX + halfSize
+        let y0 = r.midY - halfSize, y1 = r.midY + halfSize
+        for (x, y, dx, dy) in [(x0, y0, 1.0, 1.0), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)] {
+            p.move(to: CGPoint(x: x + arm * dx, y: y))
+            p.addLine(to: CGPoint(x: x, y: y))
+            p.addLine(to: CGPoint(x: x, y: y + arm * dy))
+        }
+        return p
+    }
+}
+
+/// «УНИЧТОЖЕНО» с названием цели — гаснет за секунду.
+struct KillBanner: View {
+    let name: String
+    let flash: Double
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "burst.fill")
+                    .font(.system(size: 28, weight: .black))
+                    .foregroundStyle(Retro.orange)
+                Text("УНИЧТОЖЕНО")
+                    .font(Retro.font(42))
+                    .foregroundStyle(LinearGradient(colors: [.white, Retro.yellow], startPoint: .top, endPoint: .bottom))
+            }
+            Text(name.uppercased())
+                .font(Retro.font(20))
+                .foregroundStyle(Retro.orange)
+        }
+        .padding(.horizontal, 30).padding(.vertical, 8)
+        .background(Slant(skew: 16).fill(Color.black.opacity(0.5)))
+        .overlay(Slant(skew: 16).stroke(Retro.orange.opacity(0.7), lineWidth: 1.5))
+        .shadow(color: Retro.orange.opacity(0.8), radius: 14)
+        .scaleEffect(1 + (1 - flash) * 0.06)
+        .opacity(min(1, flash * 1.8))
+    }
+}
+
+/// «Вы разбились» — висит, пока не нажмут кнопку восстановления.
+struct CrashedOverlay: View {
+    @ObservedObject var game: DriveGame
+
+    var body: some View {
+        if game.hud.wrecked {
+            VStack(spacing: 6) {
+                Text("ВЫ РАЗБИЛИСЬ")
+                    .font(Retro.font(62))
+                    .foregroundStyle(LinearGradient(colors: [.white, .red], startPoint: .top, endPoint: .bottom))
+                    .shadow(color: .red.opacity(0.8), radius: 16)
+                Text("НАЖМИТЕ ЛЮБУЮ КНОПКУ, ЧТОБЫ ВОССТАНОВИТЬСЯ")
+                    .font(Retro.font(22))
+                    .foregroundStyle(Retro.yellow)
+            }
+            .padding(.horizontal, 44).padding(.vertical, 16)
+            .background(Slant(skew: 18).fill(Color.black.opacity(0.55)))
+            .overlay(Slant(skew: 18).stroke(Color.red.opacity(0.7), lineWidth: 2))
+            .allowsHitTesting(false)
+            .opacity(game.menuOpen ? 0 : 1)
+        }
+    }
 }
 
 // MARK: - Меню
@@ -415,7 +600,7 @@ struct MainMenuPage: View {
                 }
             }
             .frame(width: 440, alignment: .leading)
-            VehiclePreview(kind: game.kind, turbo: game.modTurbo, wings: game.modWings, weapons: game.modWeapons)
+            VehiclePreview(kind: game.kind, turbo: game.turboOn, wings: game.wingsOn, weapons: game.weaponsOn)
                 .frame(width: 560, height: 420)
         }
         .padding(.horizontal, 60)
@@ -474,6 +659,7 @@ extension VehicleKind {
         case .jeep: [("СКОРОСТЬ", 6), ("РАЗГОН", 6), ("ПРОХОДИМОСТЬ", 10), ("УСТОЙЧИВОСТЬ", 8)]
         case .truck: [("СКОРОСТЬ", 4), ("РАЗГОН", 5), ("ПРОХОДИМОСТЬ", 8), ("УСТОЙЧИВОСТЬ", 6)]
         case .car: [("СКОРОСТЬ", 10), ("РАЗГОН", 8), ("ПРОХОДИМОСТЬ", 3), ("УСТОЙЧИВОСТЬ", 7)]
+        case .jet: [("СКОРОСТЬ", 10), ("РАЗГОН", 9), ("ПРОХОДИМОСТЬ", 2), ("УСТОЙЧИВОСТЬ", 6)]
         }
     }
 }
@@ -488,7 +674,8 @@ struct GaragePage: View {
             HStack(alignment: .center, spacing: 30) {
                 Button { game.menu(.left) } label: { Image(systemName: "chevron.left").font(.system(size: 44, weight: .black)) }
                     .buttonStyle(.plain)
-                VehiclePreview(kind: k, turbo: game.modTurbo, wings: game.modWings, weapons: game.modWeapons)
+                VehiclePreview(kind: k, turbo: game.modTurbo || k.alwaysArmed, wings: game.modWings || k.alwaysArmed,
+                               weapons: game.modWeapons || k.alwaysArmed)
                     .frame(width: 620, height: 400)
                     .onTapGesture { game.activate(game.menuIndex) }
                 Button { game.menu(.right) } label: { Image(systemName: "chevron.right").font(.system(size: 44, weight: .black)) }
@@ -535,7 +722,7 @@ struct ModsPage: View {
                 Text("ТУРБО + КРЫЛЬЯ = ЛЕТАЮЩАЯ МАШИНА").font(Retro.font(24)).foregroundStyle(Retro.yellow)
                     .shadow(color: Retro.orange, radius: 8)
             }
-            VehiclePreview(kind: game.kind, turbo: game.modTurbo, wings: game.modWings, weapons: game.modWeapons)
+            VehiclePreview(kind: game.kind, turbo: game.turboOn, wings: game.wingsOn, weapons: game.weaponsOn)
                 .frame(width: 520, height: 190)
             RetroButton(title: "ГОТОВО", selected: game.menuIndex == 3) { game.activate(3) }
                 .onHover { if $0 { game.menuIndex = 3 } }
@@ -873,9 +1060,9 @@ struct VehiclePreview: NSViewRepresentable {
         car.poseForPreview()
         car.setMods(turbo: turbo, wings: wings, weapons: weapons)
         car.setWings(wings ? 1 : 0)
-        let s: CGFloat = kind == .truck ? 0.85 : 1
+        let s: CGFloat = kind == .truck ? 0.85 : kind == .jet ? 0.78 : 1
         car.chassis.scale = SCNVector3(s, s, s)
-        car.chassis.position.y = kind == .car ? -0.35 : -0.15
+        car.chassis.position.y = kind == .car ? -0.35 : kind == .jet ? -0.2 : -0.15
         c.holder.addChildNode(car.chassis)
     }
 }
