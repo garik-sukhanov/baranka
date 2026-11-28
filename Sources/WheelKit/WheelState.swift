@@ -2,22 +2,24 @@ import Foundation
 
 /// Что сейчас происходит с рулём: поворот, педали, кнопки.
 /// Заполняется из HID-элементов (страница/usage), без разбора битов отчёта вручную.
-struct WheelState: Equatable {
-    var steering = 8192
+public struct WheelState: Equatable {
+    public var steering = 8192
     /// Наибольшее значение оси руля: 16383 в родном режиме, 1023 в режиме совместимости.
-    var steeringMax = 16383
+    public var steeringMax = 16383
     /// Педали в сыром виде: 255 — отпущена, 0 — в пол.
-    var gasRaw = 255
-    var brakeRaw = 255
+    public var gasRaw = 255
+    public var brakeRaw = 255
     /// Крестовина: 0…7 — направления по часовой с «вверх», 8 и больше — отпущена.
-    var hat = 8
-    var buttons: Set<Int> = []
+    public var hat = 8
+    public var buttons: Set<Int> = []
 
-    static let buttonCount = 21
+    public static let buttonCount = 21
+
+    public init() {}
 
     /// Применить одно значение HID-элемента. Возвращает true, если что-то поменялось.
     @discardableResult
-    mutating func apply(page: UInt32, usage: UInt32, value: Int, logicalMax: Int? = nil) -> Bool {
+    public mutating func apply(page: UInt32, usage: UInt32, value: Int, logicalMax: Int? = nil) -> Bool {
         let before = self
         switch (page, usage) {
         case (0x01, 0x30):
@@ -34,18 +36,18 @@ struct WheelState: Equatable {
     }
 
     /// Положение руля от −1 (упор влево) до +1 (упор вправо).
-    var steeringNormalized: Double {
+    public var steeringNormalized: Double {
         guard steeringMax > 0 else { return 0 }
         return (Double(steering) / Double(steeringMax)) * 2 - 1
     }
 
     /// Угол руля в градусах при заданном диапазоне поворота.
-    func angle(range: Int) -> Double { steeringNormalized * Double(range) / 2 }
+    public func angle(range: Int) -> Double { steeringNormalized * Double(range) / 2 }
 
     /// Педали от 0 (отпущена) до 1 (в пол).
-    var gas: Double { Double(255 - min(255, max(0, gasRaw))) / 255 }
-    var brake: Double { Double(255 - min(255, max(0, brakeRaw))) / 255 }
+    public var gas: Double { Double(255 - min(255, max(0, gasRaw))) / 255 }
+    public var brake: Double { Double(255 - min(255, max(0, brakeRaw))) / 255 }
 
     /// Направление крестовины в градусах (0 — вверх) или nil, если отпущена.
-    var hatAngle: Double? { (0...7).contains(hat) ? Double(hat) * 45 : nil }
+    public var hatAngle: Double? { (0...7).contains(hat) ? Double(hat) * 45 : nil }
 }

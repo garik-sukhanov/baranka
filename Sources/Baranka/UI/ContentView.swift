@@ -1,4 +1,5 @@
 import SwiftUI
+import WheelKit
 
 struct ContentView: View {
     @EnvironmentObject var wheel: WheelController
@@ -22,7 +23,6 @@ struct ContentView: View {
 
 struct StatusBar: View {
     @EnvironmentObject var wheel: WheelController
-    @EnvironmentObject var drive: DriveLauncher
 
     var body: some View {
         HStack(spacing: 10) {
@@ -40,12 +40,13 @@ struct StatusBar: View {
                 Button("Включить полный режим") { wheel.switchToNative() }
             }
             Button {
-                drive.open(wheel: wheel)
+                Poligon.open()
             } label: {
-                Label("Покататься", systemImage: "car.side.fill")
+                Label("Полигон", systemImage: "car.side.fill")
             }
             .buttonStyle(.borderedProminent)
-            .disabled(drive.isOpen)
+            .disabled(Poligon.url == nil)
+            .help(Poligon.url == nil ? "Полигон не установлен — github.com/garik-sukhanov/poligon" : "Открыть Полигон")
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
     }

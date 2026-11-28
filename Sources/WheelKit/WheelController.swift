@@ -4,8 +4,8 @@ import IOKit.hid
 
 /// Следит за подключением руля, читает его и отправляет команды (режим, диапазон, отдача).
 @MainActor
-final class WheelController: ObservableObject {
-    enum Connection: Equatable {
+public final class WheelController: ObservableObject {
+    public enum Connection: Equatable {
         case disconnected
         case compat            // режим совместимости, ждёт переключения
         case switching         // команда отправлена, руль переподключается
@@ -13,25 +13,25 @@ final class WheelController: ObservableObject {
         case unknown(Int)      // другой руль Logitech, PID
     }
 
-    @Published private(set) var connection: Connection = .disconnected
-    @Published private(set) var state = WheelState()
-    @Published private(set) var productName = ""
-    @Published private(set) var lastError: String?
-    @Published private(set) var forceTestRunning = false
+    @Published public private(set) var connection: Connection = .disconnected
+    @Published public private(set) var state = WheelState()
+    @Published public private(set) var productName = ""
+    @Published public private(set) var lastError: String?
+    @Published public private(set) var forceTestRunning = false
 
     // Настройки, сохраняются между запусками.
-    @Published var range: Int { didSet { save(); if connection == .native { applyRange() } } }
-    @Published var autocenter: Double { didSet { save(); if connection == .native { applyAutocenter() } } }
-    @Published var forceGain: Double { didSet { save() } }
-    @Published var autoNative: Bool { didSet { save(); if autoNative, connection == .compat { switchToNative() } } }
+    @Published public var range: Int { didSet { save(); if connection == .native { applyRange() } } }
+    @Published public var autocenter: Double { didSet { save(); if connection == .native { applyAutocenter() } } }
+    @Published public var forceGain: Double { didSet { save() } }
+    @Published public var autoNative: Bool { didSet { save(); if autoNative, connection == .compat { switchToNative() } } }
     /// Если руль тянет не в ту сторону — поменять знак всех сил.
-    @Published var forceInverted: Bool { didSet { save() } }
+    @Published public var forceInverted: Bool { didSet { save() } }
 
     /// Снимок состояния для игры (читается из потока рендера).
-    let input = InputBox()
+    public let input = InputBox()
     /// Последняя сила, отправленная игрой, −1…1 (для индикатора).
-    @Published private(set) var gameForce: Double = 0
-    private(set) var gameActive = false
+    @Published public private(set) var gameForce: Double = 0
+    public private(set) var gameActive = false
     private var lastGameSend = Date.distantPast
     private var lastGameLevel: Double = 0
 
@@ -41,9 +41,17 @@ final class WheelController: ObservableObject {
     private var publishTimer: Timer?
     private var switchingTimeout: Timer?
     private var forceTask: Task<Void, Never>?
-    private let defaults = UserDefaults.standard
+    /// Общие настройки руля: их читает и полигон (отдельное приложение), поэтому домен общий.
+    private let defaults = UserDefaults(suiteName: WheelController.sharedDefaultsSuite) ?? .standard
+    public static let sharedDefaultsSuite = "me.garik.Baranka.wheel"
 
-    init() {
+    public init() {
+        // Раньше настройки лежали в домене самой Баранки — перенести один раз.
+        let old = UserDefaults(suiteName: "me.garik.Baranka") ?? .standard
+        for key in ["range", "autocenter", "forceGain", "autoNative", "forceInverted"]
+        where defaults.object(forKey: key) == nil {
+            if let v = old.object(forKey: key) { defaults.set(v, forKey: key) }
+        }
         defaults.register(defaults: ["range": 900, "autocenter": 0.3, "forceGain": 0.8, "autoNative": true, "forceInverted": false])
         range = DFGT.clampRange(defaults.integer(forKey: "range"))
         autocenter = defaults.double(forKey: "autocenter")
@@ -157,7 +165,7 @@ final class WheelController: ObservableObject {
 
     // MARK: - Команды
 
-    func switchToNative() {
+    public func switchToNative() {
         guard connection == .compat else { return }
         for cmd in DFGT.switchToNative {
             guard send(cmd) else { return }
@@ -179,7 +187,7 @@ final class WheelController: ObservableObject {
     private func applyAutocenter() { if gameActive { return }; DFGT.autocenter(autocenter).forEach { send($0) } }
 
     /// Проверка отдачи: тянуть в сторону, затем снять силу. direction: −1 влево, +1 вправо, 0 — влево-вправо.
-    func testForce(direction: Double) {
+    public func testForce(direction: Double) {
         guard connection == .native else { return }
         forceTask?.cancel()
         forceTestRunning = true
@@ -199,14 +207,14 @@ final class WheelController: ObservableObject {
     // MARK: - Отдача из игры
 
     /// Игра берёт отдачу на себя: аппаратное центрирование выключается, силу задаёт игра.
-    func beginGame() {
+    public func beginGame() {
         gameActive = true
         stopForceTest()
         if connection == .native { DFGT.autocenter(0).forEach { send($0) } }
     }
 
     /// Сила от игры: −1 тянет влево, +1 вправо. Вызывать каждый кадр — лишнее отсеивается.
-    func setGameForce(_ level: Double) {
+    public func setGameForce(_ level: Double) {
         guard gameActive else { return }
         var v = min(1, max(-1, level * forceGain))
         if forceInverted { v = -v }
@@ -219,7 +227,7 @@ final class WheelController: ObservableObject {
         send(abs(v) < 1.0 / 127 ? DFGT.stopForce : DFGT.constantForce(v))
     }
 
-    func endGame() {
+    public func endGame() {
         guard gameActive else { return }
         gameActive = false
         gameForce = 0
@@ -228,7 +236,7 @@ final class WheelController: ObservableObject {
         if connection == .native { applyAutocenter() }
     }
 
-    func stopForceTest() {
+    public func stopForceTest() {
         forceTask?.cancel()
         forceTask = nil
         send(DFGT.stopForce)

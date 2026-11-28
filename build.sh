@@ -18,7 +18,7 @@ cp ".build/$CONFIG/Baranka" "$APP/Contents/MacOS/Baranka"
 ICONSET=$(mktemp -d)/AppIcon.iconset
 mkdir -p "$ICONSET"
 RAW=$(mktemp -d)
-swift Tools/make_icon.swift "$RAW" >/dev/null
+swift tools/make_icon.swift "$RAW" >/dev/null
 cp "$RAW/icon_16x16.png"     "$ICONSET/icon_16x16.png"
 cp "$RAW/icon_32x32.png"     "$ICONSET/icon_16x16@2x.png"
 cp "$RAW/icon_32x32.png"     "$ICONSET/icon_32x32.png"

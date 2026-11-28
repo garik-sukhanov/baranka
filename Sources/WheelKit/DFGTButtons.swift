@@ -2,20 +2,20 @@ import Foundation
 
 /// Кнопки Driving Force GT в родном режиме: номер HID-кнопки → подпись на руле.
 /// Сопоставлено вживую 2026-11-28: Гарик нажимал кнопки по очереди и называл их.
-struct WheelButton: Identifiable, Hashable {
-    let number: Int
-    let label: String
-    var id: Int { number }
+public struct WheelButton: Identifiable, Hashable {
+    public let number: Int
+    public let label: String
+    public var id: Int { number }
 }
 
-struct WheelButtonGroup: Identifiable {
-    let title: String
-    let buttons: [WheelButton]
-    var id: String { title }
+public struct WheelButtonGroup: Identifiable {
+    public let title: String
+    public let buttons: [WheelButton]
+    public var id: String { title }
 }
 
-enum DFGTButtons {
-    static let groups: [WheelButtonGroup] = [
+public enum DFGTButtons {
+    public static let groups: [WheelButtonGroup] = [
         WheelButtonGroup(title: "Лепестки и КПП", buttons: [
             WheelButton(number: 6, label: "◀ Лепесток"),
             WheelButton(number: 5, label: "Лепесток ▶"),
@@ -51,12 +51,12 @@ enum DFGTButtons {
 
     /// Номера, которых нет на схеме. Кнопка 20 — центральная «GT» (гудок): при опросе её не нажимали,
     /// это единственный оставшийся номер у DFGT; подтвердить нажатием.
-    static var unnamed: [Int] {
+    public static var unnamed: [Int] {
         let known = Set(groups.flatMap { $0.buttons.map(\.number) })
         return (1...WheelState.buttonCount).filter { !known.contains($0) }
     }
 
-    static func label(for number: Int) -> String {
+    public static func label(for number: Int) -> String {
         groups.lazy.flatMap(\.buttons).first { $0.number == number }?.label ?? "Кнопка \(number)"
     }
 }
